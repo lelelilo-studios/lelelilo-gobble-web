@@ -1,21 +1,23 @@
-const build = window.__lelelilo_build || '';
-const at = f => new URL(`${f}?v=${build}`, import.meta.url).href;
+const get = async path => {
+  const parts = [];
+  await window.__lelelilo_get(path, part => parts.push(part));
+  return new Blob(parts);
+};
 let context = null, node = null, waiting = [], mood = null, asleep = false;
-const module = fetch(at('pkg/ears.wasm')).then(r => r.arrayBuffer()).then(b => WebAssembly.compile(b));
+const module = get('pkg/ears.wasm').then(b => b.arrayBuffer()).then(b => WebAssembly.compile(b));
 module.catch(() => {});
-const ears = fetch(at('ears.js')).then(r => { if (!r.ok) throw new Error('ears'); return r.text(); })
-  .then(t => URL.createObjectURL(new Blob([t], { type: 'text/javascript' }))).catch(() => at('ears.js'));
+const ears = get('ears.js').then(b => URL.createObjectURL(new Blob([b], { type: 'text/javascript' })));
 let bag = null;
-const bytes = f => fetch(at(f)).then(r => { if (!r.ok) throw new Error(f); return r.arrayBuffer(); });
-function gather() {
-  bag ??= {
-    band: bytes('packs/band.bin'),
-    voices: fetch(at('voice/list.json')).then(r => r.json()).catch(() => [])
-      .then(names => names.map(name => [name, bytes(`voice/${name}.ogg`)])),
-  };
-  bag.band.catch(() => {});
-  bag.voices.then(all => all.forEach(([, b]) => b.catch(() => {})));
-  return bag;
+const gather = () => bag ??= get('packs/sound.bin').then(b => b.arrayBuffer()).then(chest);
+function chest(all) {
+  const v = new DataView(all), out = [];
+  let at = 8;
+  for (let i = v.getUint32(4, true); i > 0; i--) {
+    const name = String.fromCharCode(...new Uint8Array(all, at + 5, v.getUint8(at + 4)));
+    out.push([name, v.getUint32(at, true)]);
+    at += 5 + name.length;
+  }
+  return out.map(([name, long]) => [name, all.slice(at, at += long)]);
 }
 async function open() {
   if (context) { if (context.state !== 'running' && !asleep) context.resume().catch(() => {}); return; }
@@ -31,11 +33,11 @@ async function open() {
     if (mood) node.port.postMessage({ mood });
     node.port.postMessage({ cues: waiting.slice(-4) });
     waiting = [];
-    const { band, voices } = gather();
-    band.then(b => node.port.postMessage({ band: b }, [b])).catch(() => {});
-    for (const [name, file] of await voices) {
+    const [[, band], ...voices] = await gather();
+    node.port.postMessage({ band }, [band]);
+    for (const [name, file] of voices) {
       try {
-        const b = await context.decodeAudioData(await file);
+        const b = await context.decodeAudioData(file);
         const pcm = b.getChannelData(0).slice();
         node.port.postMessage({ voice: pcm, name, rate: b.sampleRate }, [pcm.buffer]);
       } catch { /* this browser cannot read it: the made-up voice stays */ }

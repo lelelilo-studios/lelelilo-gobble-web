@@ -77,11 +77,53 @@
   <div class="err" id="errtext"></div>
   <a class="studio" href="https://lelelilo.com/?ref=lelelilo-gobble" target="_blank" rel="noopener">lelelilo<span>.com</span></a>
 </div>
-<script>window.__lelelilo_build = '8b33383';</script>
-<script type="module" src="mobile.js?v=8b33383"></script>
-<script type="module" src="sound.js?v=8b33383"></script>
+<script>
+  window.__lelelilo_build = '89f5f98';
+</script>
+<script>
+  window.__lelelilo_get = async (path, on) => {
+    const url = new URL(`${path}?v=${window.__lelelilo_build}`, document.baseURI).href;
+    let got = 0, misses = 0, plain = true;
+    for (;;) {
+      const stop = new AbortController();
+      let watch;
+      const alive = () => { clearTimeout(watch); watch = setTimeout(() => stop.abort(), 12000); };
+      try {
+        alive();
+        const res = await fetch(url, { signal: stop.signal, headers: got && plain ? { Range: `bytes=${got}-` } : {} });
+        if (!res.ok) throw new Error(res.status);
+        plain = !res.headers.get('content-encoding');
+        let skip = res.status === 206 ? 0 : got, long = plain ? +res.headers.get('content-length') || 0 : 0, come = 0;
+        const reader = res.body.getReader(), all = long && got - skip + long;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          alive();
+          come += value.length;
+          const fresh = skip ? value.subarray(Math.min(skip, value.length)) : value;
+          skip -= value.length - fresh.length;
+          if (fresh.length) { got += fresh.length; misses = 0; on(fresh, got, all); }
+        }
+        if (come < long) throw new Error('cut short');
+        clearTimeout(watch);
+        return got;
+      } catch { clearTimeout(watch); stop.abort(); }
+      misses++;
+      if (misses > 1) dispatchEvent(new CustomEvent('lelelilo-line', { detail: false }));
+      await new Promise(go => {
+        const t = setTimeout(go, Math.min(300 * 2 ** misses, 6000));
+        addEventListener('online', () => { clearTimeout(t); go(); }, { once: true });
+      });
+    }
+  };
+  window.__lelelilo_load = async path => {
+    for (let n = 0; ; n++) {
+      try { return await import(new URL(`${path}?v=${window.__lelelilo_build}${n ? `&again=${n}` : ''}`, document.baseURI).href); }
+      catch (e) { if (n > 30) throw e; await new Promise(go => setTimeout(go, Math.min(300 * 2 ** n, 6000))); }
+    }
+  };
+</script>
 <script type="module">
-  const BUILD = '8b33383';
   const $ = id => document.getElementById(id);
   const show = id => { for (const s of ['loading', 'unsupported', 'failed']) $(s).classList.toggle('hidden', s !== id); };
   const setProgress = k => { $('bar').style.width = `${Math.max(0, Math.min(1, k)) * 100}%`; };
@@ -97,17 +139,16 @@
     catch (e) { return 'WebGPU could not start: ' + e.message; }
   }
   async function fetchWasm(url) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Could not download the game (${res.status})`);
-    const total = +res.headers.get('content-length') || 0, reader = res.body.getReader(), parts = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read(); if (done) break;
-      parts.push(value); got += value.length;
-      setProgress(total ? got / total * 0.3 : Math.min(0.3, got / 6e6));
-    }
+    const parts = [];
+    await window.__lelelilo_get(url, (part, got, all) => { parts.push(part); setProgress(all ? got / all * 0.3 : Math.min(0.3, got / 9e6)); });
     return new Response(new Blob(parts), { headers: { 'Content-Type': 'application/wasm' } });
   }
+  let word = '';
+  const status = text => { word = text; $('status').textContent = text; };
+  addEventListener('lelelilo-line', () => { $('status').textContent = 'Waiting for the network…'; });
+  addEventListener('lelelilo-progress', () => { $('status').textContent = word; });
+  window.__lelelilo_load('mobile.js').catch(() => {});
+  window.__lelelilo_load('sound.js').catch(() => {});
   (async () => {
     const why = await hasWebGPU();
     if (why) {
@@ -119,12 +160,12 @@
       addEventListener('lelelilo-error', e => fail(e.detail));
       addEventListener('lelelilo-progress', e => setProgress(0.3 + 0.7 * e.detail));
       addEventListener('lelelilo-ready', () => {
-        setProgress(1); $('status').textContent = 'Ready';
+        setProgress(1); status('Ready');
         setTimeout(() => $('loading').classList.add('gone'), 200);
         $('lelelilo').focus();
       }, { once: true });
-      const [{ default: init }, wasm] = await Promise.all([import(`./pkg/gobble.js?v=${BUILD}`), fetchWasm(`./pkg/gobble_bg.wasm?v=${BUILD}`)]);
-      $('status').textContent = 'Starting…';
+      const [{ default: init }, wasm] = await Promise.all([window.__lelelilo_load('pkg/gobble.js'), fetchWasm('pkg/gobble_bg.wasm')]);
+      status('Starting…');
       await init({ module_or_path: wasm });
     } catch (e) { fail(e); }
   })();
